@@ -103,7 +103,8 @@ textarea.memo{width:100%;min-height:120px;border:0;background:transparent;resize
 /* ---------- 定数 ---------- */
 const STAGES=["気になる","エントリー","説明会","ES","適性検査","一次面接","二次面接","最終面接","内定"];
 const ENDS={ng:"お見送り",decline:"辞退",accept:"内定承諾"};
-const VIAS=["マイナビ","リクナビ","ONE CAREER","ホテル公式","学校・キャリアセンター","合同説明会","エージェント","その他"];
+const VIAS=["マイナビ","リクナビ","ONE CAREER","企業HP","学校・キャリアセンター","合同説明会","エージェント","その他"];
+const INDS_BASE=["ホテル","旅行","航空","ブライダル","観光・レジャー","不動産","商社","小売","IT","メーカー"];
 const KINDS=["説明会","締切","面接","テスト","その他"];
 const KIND_CLS={"説明会":"","締切":"red","面接":"gold","テスト":"","その他":"gray"};
 const WAIT_DAYS=5;
@@ -177,12 +178,12 @@ function renderList(){
   $("#app").innerHTML=`<h1>応募一覧<button class="btn round primary" data-act="new" aria-label="追加">+</button></h1>
   <div class="stats"><div class="stat"><b>${n.all}</b><span>エントリー</span></div><div class="stat"><b>${n.act}</b><span>選考中</span></div><div class="stat"><b>${n.off}</b><span>内定</span></div><div class="stat"><b>${n.end}</b><span>終了</span></div></div>
   <div class="chips">${FILTERS.map(([k,l])=>`<button class="chip ${S.filter===k?"on":""}" data-filter="${k}">${l}</button>`).join("")}</div>
-  ${list.length?list.map(cardHTML).join(""):`<div class="empty">${J.length?"ここには何もありません":"右上の＋から最初のホテルを追加"}</div>`}`}
+  ${list.length?list.map(cardHTML).join(""):`<div class="empty">${J.length?"ここには何もありません":"右上の＋から最初の会社を追加"}</div>`}`}
 function cardHTML(j){
   const e=nextEvent(j);let line="";
   if(e){const d=daysFrom(e.date);line=`<div class="small ${d<=1?"soon":"muted"}">${esc(e.kind)}：${fmtDay(e.date)}${e.time?" "+esc(e.time):""}${e.title?" "+esc(e.title):""}（${relDay(e.date)}）</div>`}
   else if(waiting(j))line=`<div class="small muted">返信待ち ${-daysFrom(lastTouch(j))}日</div>`;
-  const sub=[j.job,j.place,j.via].filter(Boolean).map(esc).join(" · ");
+  const sub=[j.ind,j.job,j.place,j.via].filter(Boolean).map(esc).join(" · ");
   return`<div class="card" data-open="${j.id}"><div class="top"><div class="name">${j.rank?`<span class="rank">${esc(j.rank)}</span>`:""}${esc(j.name)}</div>${statusPill(j)}</div>${sub?`<div class="small muted">${sub}</div>`:""}${line}</div>`}
 
 function renderDetail(j){
@@ -193,7 +194,7 @@ function renderDetail(j){
   const nextLbl=si<STAGES.length-1?STAGES[si+1]:null;
   $("#app").innerHTML=`<button class="back" data-act="back">‹ 一覧</button>
   <h1 style="margin-bottom:2px"><span>${j.rank?`<span class="rank">${esc(j.rank)}</span>`:""}${esc(j.name)}</span><button class="btn" data-act="edit">編集</button></h1>
-  <div class="small muted">${[j.job,j.place,j.via].filter(Boolean).map(esc).join(" · ")||"&nbsp;"}</div>
+  <div class="small muted">${[j.ind,j.job,j.place,j.via].filter(Boolean).map(esc).join(" · ")||"&nbsp;"}</div>
   <div class="bar">${STAGES.slice(1).map((s,i)=>`<span class="${i+1<si||(i+1===si&&s==="内定")?"done":i+1===si?"now":""}"></span>`).join("")}</div>
   <div class="barlbl"><span>エントリー</span><span>ES</span><span>面接</span><span>内定</span></div>
   <div style="margin:8px 0">${statusPill(j)}</div>
@@ -232,10 +233,12 @@ function renderStats(){
   const reach=STAGES.slice(1).map((s,i)=>[s,J.filter(j=>(j.maxStage??stageIdx(j))>=i+1).length]);
   const max=Math.max(1,...reach.map(r=>r[1]));
   const byVia={};J.forEach(j=>{const v=j.via||"未設定";byVia[v]=byVia[v]||[0,0];byVia[v][0]++;if((j.maxStage??stageIdx(j))>=5)byVia[v][1]++});
+  const byInd={};J.forEach(j=>{const v=j.ind||"未設定";byInd[v]=byInd[v]||[0,0];byInd[v][0]++;if((j.maxStage??stageIdx(j))>=5)byInd[v][1]++});
   const ng=J.filter(j=>j.end==="ng");const ngAt={};ng.forEach(j=>{ngAt[j.stage]=(ngAt[j.stage]||0)+1});
   $("#app").innerHTML=`<h1>振り返り</h1>
   ${J.length?`<h2>どこまで進んだか（${J.length}社）</h2><div class="box" style="padding:10px 12px">${reach.map(([s,n])=>`<div class="hbar"><span class="lbl">${s}</span><span class="track"><span class="fill" style="display:block;width:${n/max*100}%"></span></span><span class="n">${n}</span></div>`).join("")}</div>
   <h2>媒体別（応募数 / 面接まで進んだ数）</h2><div class="box">${Object.entries(byVia).sort((a,b)=>b[1][0]-a[1][0]).map(([v,[a,b]])=>`<div class="li small"><span class="grow">${esc(v)}</span><span>${a} / ${b}</span></div>`).join("")}</div>
+  <h2>業界別（応募数 / 面接まで進んだ数）</h2><div class="box">${Object.entries(byInd).sort((a,b)=>b[1][0]-a[1][0]).map(([v,[a,b]])=>`<div class="li small"><span class="grow">${esc(v)}</span><span>${a} / ${b}</span></div>`).join("")}</div>
   ${ng.length?`<h2>お見送りになった段階</h2><div class="box">${Object.entries(ngAt).map(([s,n])=>`<div class="li small"><span class="grow">${esc(s)}</span><span>${n}</span></div>`).join("")}</div>`:""}`
   :`<div class="empty">エントリーするとここに集計が出ます</div>`}
   ${DEMO?"":`<div style="text-align:center;margin-top:30px"><button class="btn small" data-act="logout">ログアウト</button></div>`}`}
@@ -247,12 +250,14 @@ function sheet(html){closeSheet();const d=document.createElement("div");d.classN
 function seg(name,opts,val){return`<div class="seg" data-seg="${name}">${opts.map(o=>`<button type="button" class="${o===val?"on":""}" data-v="${esc(o)}">${esc(o||"なし")}</button>`).join("")}</div>`}
 function segVal(name){const b=document.querySelector(`[data-seg="${name}"] .on`);return b?b.dataset.v:""}
 
-function jobForm(j){const n=!j;j=j||{stage:"エントリー",rank:"",via:""};
-  sheet(`<form id="job-form"><h3>${n?"ホテルを追加":"編集"}<button type="button" class="btn" data-act="close">閉じる</button></h3>
-  <label class="f"><span>ホテル・会社名 *</span><input name="name" value="${esc(j.name)}" placeholder="〇〇ホテル東京"></label>
+function jobForm(j){const INDS=[...new Set([...INDS_BASE,...S.jobs.map(x=>x.ind).filter(Boolean)])];const n=!j;j=j||{stage:"エントリー",rank:"",via:""};
+  sheet(`<form id="job-form"><h3>${n?"会社を追加":"編集"}<button type="button" class="btn" data-act="close">閉じる</button></h3>
+  <label class="f"><span>会社名 *</span><input name="name" value="${esc(j.name)}" placeholder="〇〇ホテル東京"></label>
+  <label class="f"><span>業界</span><input name="ind" value="${esc(j.ind)}" placeholder="ホテル" list="ind-dl"></label>
+  <datalist id="ind-dl">${INDS.map(x=>`<option>${esc(x)}</option>`).join("")}</datalist>
   <div class="two"><label class="f"><span>職種</span><input name="job" value="${esc(j.job)}" placeholder="総合職・フロント" list="jobs-dl"></label>
   <label class="f"><span>勤務地</span><input name="place" value="${esc(j.place)}" placeholder="東京"></label></div>
-  <datalist id="jobs-dl"><option>総合職</option><option>フロント</option><option>宿泊</option><option>料飲・レストラン</option><option>ブライダル</option><option>営業</option><option>コンシェルジュ</option></datalist>
+  <datalist id="jobs-dl"><option>総合職</option><option>フロント</option><option>宿泊</option><option>料飲・レストラン</option><option>ブライダル</option><option>営業</option><option>コンシェルジュ</option><option>事務</option><option>企画</option><option>販売・接客</option></datalist>
   <label class="f"><span>いまの段階</span><select name="stage">${STAGES.map(s=>`<option ${s===j.stage?"selected":""}>${s}</option>`).join("")}</select></label>
   <div class="f"><span>志望度</span>${seg("rank",["A","B","C",""],j.rank||"")}</div>
   <label class="f"><span>どこから応募</span><select name="via"><option value="">—</option>${VIAS.map(v=>`<option ${v===j.via?"selected":""}>${v}</option>`).join("")}</select></label>
@@ -305,7 +310,7 @@ document.addEventListener("submit",async ev=>{const f=ev.target,fid=f.getAttribu
   if(fid==="job-form"){
     if(!v.name.trim()){$("#job-err").textContent="名前を入れてください";return}
     const old=v.id&&getJob(v.id);const j=old?{...old}:{id:uid(),created:Date.now(),events:[],log:[],memo:""};
-    ["name","job","place","via","url","mypage","loginId"].forEach(k=>j[k]=(v[k]||"").trim());j.rank=segVal("rank");
+    ["name","ind","job","place","via","url","mypage","loginId"].forEach(k=>j[k]=(v[k]||"").trim());j.rank=segVal("rank");
     const si=STAGES.indexOf(v.stage);
     if(!old)addLog(j,v.stage==="気になる"?"気になるに追加":`追加（${v.stage}）`);
     else if(old.stage!==v.stage)addLog(j,`段階を ${old.stage} → ${v.stage} に変更`);
@@ -336,12 +341,12 @@ document.addEventListener("submit",async e=>{if(e.target.id!=="login-form")retur
   catch(err){const c=err&&err.code||"";m.textContent=c.includes("invalid")||c.includes("wrong")||c.includes("user-not-found")?"メールかパスワードが違います":c.includes("network")?"ネットにつながりません":"ログインできません："+(err.message||c);b.disabled=false}});
 
 function demoData(){const d=n=>ymd(new Date(Date.now()+n*864e5));
-  return[{id:"a",name:"みなとベイホテル",job:"総合職",place:"横浜",via:"マイナビ",rank:"A",stage:"二次面接",maxStage:6,created:Date.now()-20*864e5,memo:"一次：志望動機、アルバイト経験、日本で働きたい理由。",
+  return[{id:"a",name:"みなとベイホテル",ind:"ホテル",job:"総合職",place:"横浜",via:"マイナビ",rank:"A",stage:"二次面接",maxStage:6,created:Date.now()-20*864e5,memo:"一次：志望動機、アルバイト経験、日本で働きたい理由。",
     events:[{id:"e1",kind:"面接",date:d(1),time:"14:00",title:"二次面接",where:"本社",done:false}],log:[{d:d(-18),text:"追加（エントリー）"},{d:d(-6),text:"二次面接へ進んだ"}]},
-   {id:"b",name:"青葉リゾート",job:"フロント",place:"箱根",via:"ホテル公式",rank:"B",stage:"適性検査",maxStage:4,created:Date.now()-10*864e5,
+   {id:"b",name:"青葉リゾート",ind:"ホテル",job:"フロント",place:"箱根",via:"企業HP",rank:"B",stage:"適性検査",maxStage:4,created:Date.now()-10*864e5,
     events:[{id:"e2",kind:"テスト",date:d(3),time:"",title:"SPI",where:"自宅",done:false}],log:[{d:d(-10),text:"追加（エントリー）"}]},
-   {id:"c",name:"北斗グランドホテル",job:"料飲・レストラン",place:"東京",via:"リクナビ",rank:"A",stage:"ES",maxStage:3,created:Date.now()-12*864e5,events:[],log:[{d:d(-8),text:"ES へ進んだ"}]},
-   {id:"d",name:"さくらイン",job:"宿泊",place:"京都",via:"合同説明会",rank:"C",stage:"気になる",maxStage:0,created:Date.now()-3*864e5,
+   {id:"c",name:"北斗グランドホテル",ind:"ホテル",job:"料飲・レストラン",place:"東京",via:"リクナビ",rank:"A",stage:"ES",maxStage:3,created:Date.now()-12*864e5,events:[],log:[{d:d(-8),text:"ES へ進んだ"}]},
+   {id:"d",name:"さくら旅行",ind:"旅行",job:"宿泊",place:"京都",via:"合同説明会",rank:"C",stage:"気になる",maxStage:0,created:Date.now()-3*864e5,
     events:[{id:"e3",kind:"締切",date:d(0),time:"23:59",title:"エントリー締切",where:"",done:false}],log:[]}]}
 
 function start(){
