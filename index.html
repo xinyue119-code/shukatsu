@@ -337,7 +337,7 @@ function calToken(){try{const t=JSON.parse(localStorage.getItem("sk-gcal")||"nul
 function calAuth(silent){
   if(!window.GOOGLE_CLIENT_ID){C.err="Google の設定（config.js の GOOGLE_CLIENT_ID）がまだです";render();return}
   const p=new URLSearchParams({client_id:GOOGLE_CLIENT_ID,redirect_uri:calRedirect(),response_type:"token",
-    scope:"https://www.googleapis.com/auth/calendar.events.readonly",include_granted_scopes:"true",state:silent?"cal-silent":"cal",login_hint:OWNER_EMAIL});
+    scope:"https://www.googleapis.com/auth/calendar.events.readonly https://www.googleapis.com/auth/calendar.calendarlist.readonly",include_granted_scopes:"true",state:silent?"cal-silent":"cal",login_hint:OWNER_EMAIL});
   if(silent)p.set("prompt","none");
   location.href="https://accounts.google.com/o/oauth2/v2/auth?"+p}
 // Google から戻ってきたとき（URL の # にトークンが付いている）
@@ -366,13 +366,20 @@ async function calFetch(){
   const tok=calToken();if(!tok){let ok=false;try{ok=localStorage.getItem("sk-gcal-ok")==="1"}catch(_){}calAuth(ok);return}
   C.st="loading";render();
   try{
+    const H={headers:{Authorization:"Bearer "+tok}};
+    const need=async r=>{if(r.status===401){try{localStorage.removeItem("sk-gcal")}catch(_){}calAuth(true);return false}
+      if(r.status===403&&/insufficient|scope/i.test(await r.clone().text())&&!sessionStorage.getItem("sk-gcal-re")){sessionStorage.setItem("sk-gcal-re","1");try{localStorage.removeItem("sk-gcal")}catch(_){}calAuth(false);return false}
+      if(!r.ok)throw new Error(r.status+" "+(await r.text()).slice(0,160));return true};
+    // 自分のアカウントにあるカレンダー全部（祝日・誕生日は除く）
+    const lr=await fetch("https://www.googleapis.com/calendar/v3/users/me/calendarList?minAccessRole=reader",H);if(!await need(lr))return;
+    const cals=((await lr.json()).items||[]).filter(c=>!/#holiday@|#contacts@|addressbook#/.test(c.id));
     const p=new URLSearchParams({timeMin:new Date(Date.now()-14*864e5).toISOString(),timeMax:new Date(Date.now()+150*864e5).toISOString(),singleEvents:"true",orderBy:"startTime",maxResults:"250"});
-    const r=await fetch("https://www.googleapis.com/calendar/v3/calendars/primary/events?"+p,{headers:{Authorization:"Bearer "+tok}});
-    if(r.status===401){try{localStorage.removeItem("sk-gcal")}catch(_){}calAuth(true);return}
-    if(!r.ok)throw new Error(r.status+" "+(await r.text()).slice(0,160));
-    const d=await r.json();
+    const all=[];
+    for(const c of cals){const r=await fetch("https://www.googleapis.com/calendar/v3/calendars/"+encodeURIComponent(c.id)+"/events?"+p,H);if(!await need(r))return;
+      ((await r.json()).items||[]).filter(e=>e.status!=="cancelled").forEach(e=>{const it=calNorm(e);it.cal=c.summaryOverride||c.summary||"";all.push(it)})}
+    C.ncal=cals.length;
     try{const m=await db.collection("sk_meta").doc("cal").get();C.ignored=(m.exists&&m.data().ignored)||[]}catch(_){}
-    C.items=(d.items||[]).filter(e=>e.status!=="cancelled").map(calNorm);
+    const seen=new Set();C.items=all.filter(it=>!seen.has(it.gid)&&seen.add(it.gid)).sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time));
     // 取り込み済みの予定の日時がカレンダー側で変わっていたら合わせる
     const imp=calImported(),changed=new Set();
     C.items.forEach(it=>{const x=imp.get(it.gid);if(x&&(x[1].date!==it.date||x[1].time!==it.time)){x[1].date=it.date;x[1].time=it.time;changed.add(x[0])}});
@@ -383,7 +390,7 @@ async function calFetch(){
 function calBox(){
   const connected=DEMO||!!calToken()||(()=>{try{return localStorage.getItem("sk-gcal-ok")==="1"}catch(_){return false}})();
   let h=`<div class="box" style="padding:10px 12px;margin-bottom:6px"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-    <span class="small"><b style="font-weight:600">Googleカレンダー</b>${C.st==="done"?` <span class="muted">${pad(new Date(C.at).getHours())}:${pad(new Date(C.at).getMinutes())} 確認</span>`:""}</span>
+    <span class="small"><b style="font-weight:600">Googleカレンダー</b>${C.st==="done"?` <span class="muted">${pad(new Date(C.at).getHours())}:${pad(new Date(C.at).getMinutes())} 確認${C.ncal?`（カレンダー${C.ncal}個）`:""}</span>`:""}</span>
     <button class="btn small" data-cal="fetch" style="padding:4px 12px">${C.st==="loading"?"読み込み中…":connected?"新しい予定を確認":"連携する"}</button></div>`;
   if(C.err)h+=`<div class="err" style="margin-top:6px">${esc(C.err)}</div>`;
   if(C.st==="done"){const cs=calCandidates();
@@ -394,7 +401,7 @@ function calItem(it){
   const m=calMatch(it),pk=C.pick[it.gid]||(C.pick[it.gid]={co:m?m.id:"__new",name:calGuessName(it.title),kind:calGuessKind(it.title)});
   const opts=S.jobs.slice().sort((a,b)=>a.name.localeCompare(b.name,"ja")).map(j=>`<option value="${j.id}" ${pk.co===j.id?"selected":""}>${esc(j.name)}</option>`).join("");
   return`<div class="li" style="display:block"><div><span class="pill ${KIND_CLS[pk.kind]||""}">${esc(pk.kind)}</span> ${esc(it.title||"（タイトルなし）")}</div>
-  <div class="small muted">${fmtDay(it.date)}${it.time?" "+it.time:""}${it.where?" · "+esc(it.where):""}</div>
+  <div class="small muted">${fmtDay(it.date)}${it.time?" "+it.time:""}${it.where?" · "+esc(it.where):""}${it.cal?" · "+esc(it.cal):""}</div>
   <div class="calsel"><select data-cal-kind="${esc(it.gid)}">${KINDS.map(k=>`<option ${k===pk.kind?"selected":""}>${k}</option>`).join("")}</select>
   <select data-cal-co="${esc(it.gid)}"><option value="__new" ${pk.co==="__new"?"selected":""}>＋ 新しい会社</option>${opts}</select></div>
   ${pk.co==="__new"?`<div class="calsel"><input data-cal-name="${esc(it.gid)}" value="${esc(pk.name)}" placeholder="会社名"></div>`:""}
@@ -422,7 +429,8 @@ document.addEventListener("change",ev=>{const t=ev.target;
   if(t.dataset.calKind){C.pick[t.dataset.calKind].kind=t.value;render()}});
 document.addEventListener("input",ev=>{const t=ev.target;if(t.dataset.calName)C.pick[t.dataset.calName].name=t.value});
 function demoCal(){const d=n=>ymd(new Date(Date.now()+n*864e5));
-  return[{gid:"g1",title:"【マイナビ】みなとベイホテル 会社説明会",date:d(5),time:"10:00",where:"オンライン",desc:""},
+  return[{gid:"g5",title:"ワシントンホテル(株)【東証スタンダード上場】限定セミナー　受付中!",date:d(4),time:"17:00",where:"",desc:"WEB（静かな環境でご参加ください）\n最新の情報はマイナビアプリでご確認下さい。https://job.mynavi.jp/27/pc/corpinfo/",cal:"無題のカレンダー"},
+    {gid:"g1",title:"【マイナビ】みなとベイホテル 会社説明会",date:d(5),time:"10:00",where:"オンライン",desc:""},
     {gid:"g2",title:"【マイナビ2028】東京エアサービス株式会社 WEB説明会",date:d(7),time:"13:30",where:"Zoom",desc:""},
     {gid:"g3",title:"歯医者",date:d(2),time:"18:00",where:"",desc:""},
     {gid:"g4",title:"[リクナビ] 株式会社さくら不動産 一次面接",date:d(9),time:"15:00",where:"本社",desc:""}]}
