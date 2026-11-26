@@ -93,6 +93,7 @@ textarea.memo{width:100%;min-height:120px;border:0;background:transparent;resize
 .hbar{display:flex;align-items:center;gap:8px;font-size:13px;margin:4px 0}
 .hbar .lbl{width:72px;flex:none;color:var(--muted)} .hbar .track{flex:1;background:var(--surface-2);border-radius:4px;height:16px;overflow:hidden}
 .hbar .fill{height:100%;background:var(--accent);border-radius:4px} .hbar .n{width:28px;text-align:right}
+.calsel{display:flex;gap:6px;margin-top:6px}.calsel select,.calsel input{flex:1;min-width:0;border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:6px 8px;font-size:13px}
 .toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:7px 14px;border-radius:999px;font-size:13px;z-index:20}
 </style>
 </head>
@@ -222,7 +223,8 @@ function renderPlan(){
   const t=today(),past=all.filter(x=>x[1].date<t),fut=all.filter(x=>x[1].date>=t);
   const groups={};fut.forEach(x=>(groups[x[1].date]=groups[x[1].date]||[]).push(x));
   const wait=S.jobs.filter(waiting).sort((a,b)=>lastTouch(a).localeCompare(lastTouch(b)));
-  let h=`<h1>予定</h1>`;
+  let h=`<h1>予定</h1>`+calBox();
+  if(C.auto||(C.st==="idle"&&!C.err&&calToken()&&Date.now()-C.at>5*60e3)){C.auto=false;setTimeout(calFetch)}
   if(past.length)h+=`<div class="day soon">過ぎたもの（済んだらチェック）</div><div class="box">${past.map(([j,e])=>eventLi(j,e,true)).join("")}</div>`;
   h+=Object.keys(groups).length?Object.entries(groups).map(([d,xs])=>`<div class="day">${relDay(d)==="今日"||relDay(d)==="明日"?relDay(d)+" ":""}${fmtDay(d)}</div><div class="box">${xs.map(([j,e])=>eventLi(j,e,true)).join("")}</div>`).join(""):`<div class="empty">これからの予定はありません</div>`;
   if(wait.length)h+=`<div class="day">${WAIT_DAYS}日以上返信がない</div><div class="box">${wait.map(j=>`<div class="li" data-open="${j.id}" style="cursor:pointer"><div class="grow"><b style="font-weight:600">${esc(j.name)}</b> <span class="small muted">${esc(j.stage)} · 最後の動き ${fmtDay(lastTouch(j))}（${-daysFrom(lastTouch(j))}日前）</span></div></div>`).join("")}</div>`;
@@ -327,6 +329,104 @@ document.addEventListener("input",ev=>{if(ev.target.id!=="memo")return;clearTime
   window._mt=setTimeout(async()=>{const j=getJob(S.open);if(!j)return;j.memo=ev.target.value;await save(j)},800)});
 document.addEventListener("input",ev=>{const e=ev.target.closest(".err")?null:ev.target.form&&ev.target.form.querySelector(".err");if(e)e.textContent=""});
 
+/* ---------- Googleカレンダー取り込み ---------- */
+const CAL_KW=/マイナビ|mynavi|リクナビ|キャリタス|説明会|セミナー|座談会|インターン|面接|面談|選考|適性|SPI|締切|〆切|エントリー|ES提出/i;
+const C={st:"idle",items:[],err:"",ignored:[],pick:{},at:0,auto:false};
+const calRedirect=()=>location.origin+location.pathname.replace(/index\.html$/,"");
+function calToken(){try{const t=JSON.parse(localStorage.getItem("sk-gcal")||"null");return t&&t.exp>Date.now()+60e3?t.tok:null}catch(_){return null}}
+function calAuth(silent){
+  if(!window.GOOGLE_CLIENT_ID){C.err="Google の設定（config.js の GOOGLE_CLIENT_ID）がまだです";render();return}
+  const p=new URLSearchParams({client_id:GOOGLE_CLIENT_ID,redirect_uri:calRedirect(),response_type:"token",
+    scope:"https://www.googleapis.com/auth/calendar.events.readonly",include_granted_scopes:"true",state:silent?"cal-silent":"cal",login_hint:OWNER_EMAIL});
+  if(silent)p.set("prompt","none");
+  location.href="https://accounts.google.com/o/oauth2/v2/auth?"+p}
+// Google から戻ってきたとき（URL の # にトークンが付いている）
+function calFromHash(){
+  if(!/state=cal/.test(location.hash))return false;
+  const h=new URLSearchParams(location.hash.slice(1));history.replaceState(null,"",location.pathname+location.search);
+  S.tab="plan";
+  if(h.get("access_token")){try{localStorage.setItem("sk-gcal",JSON.stringify({tok:h.get("access_token"),exp:Date.now()+(+h.get("expires_in")||3600)*1000}));localStorage.setItem("sk-gcal-ok","1")}catch(_){}C.auto=true}
+  else if(h.get("state")==="cal-silent"){calAuth(false);return true}
+  else C.err="Googleカレンダーに接続できませんでした（"+(h.get("error")||"")+"）";
+  return false}
+const calNormName=s=>String(s||"").replace(/株式会社|（株）|\(株\)|有限会社|[\s　]/g,"").toLowerCase();
+function calMatch(it){const t=calNormName(it.title+" "+it.desc);return S.jobs.find(j=>{const n=calNormName(j.name);return n.length>=2&&t.includes(n)})}
+function calGuessName(t){return(t.replace(/【[^】]*】|\[[^\]]*\]|［[^］]*］|＜[^＞]*＞|<[^>]*>/g," ")
+  .replace(/株式会社|（株）|\(株\)|会社説明会|説明会|セミナー|座談会|インターンシップ|インターン|WEB|Web|オンライン|online|一次|二次|三次|最終|面接|面談|選考会?|予約|マイナビ\d*|リクナビ\d*|の?ご案内|のお知らせ|[・：:｜|]/gi," ")
+  .replace(/\s+/g," ").trim().split(" ")[0])||""}
+function calGuessKind(t){return/面接|面談|選考会/.test(t)?"面接":/適性|SPI|テスト|筆記|玉手箱/i.test(t)?"テスト":/締切|〆切|期限/.test(t)?"締切":/説明会|セミナー|座談会|インターン/.test(t)?"説明会":"その他"}
+function calNorm(e){const s=e.start||{};const dt=s.dateTime?new Date(s.dateTime):null;
+  return{gid:e.id,title:(e.summary||"").trim(),date:dt?ymd(dt):s.date,time:dt?`${pad(dt.getHours())}:${pad(dt.getMinutes())}`:"",where:(e.location||e.hangoutLink||"").trim(),desc:e.description||""}}
+function calImported(){const m=new Map();S.jobs.forEach(j=>(j.events||[]).forEach(ev=>{if(ev.gid)m.set(ev.gid,[j,ev])}));return m}
+function calCandidates(){const imp=calImported(),t=today();
+  return C.items.filter(it=>it.date>=t&&!imp.has(it.gid)&&!C.ignored.includes(it.gid)&&(CAL_KW.test(it.title+" "+it.desc)||calMatch(it)))}
+async function calFetch(){
+  C.at=Date.now();C.err="";
+  if(DEMO){C.items=demoCal();C.st="done";render();return}
+  const tok=calToken();if(!tok){let ok=false;try{ok=localStorage.getItem("sk-gcal-ok")==="1"}catch(_){}calAuth(ok);return}
+  C.st="loading";render();
+  try{
+    const p=new URLSearchParams({timeMin:new Date(Date.now()-14*864e5).toISOString(),timeMax:new Date(Date.now()+150*864e5).toISOString(),singleEvents:"true",orderBy:"startTime",maxResults:"250"});
+    const r=await fetch("https://www.googleapis.com/calendar/v3/calendars/primary/events?"+p,{headers:{Authorization:"Bearer "+tok}});
+    if(r.status===401){try{localStorage.removeItem("sk-gcal")}catch(_){}calAuth(true);return}
+    if(!r.ok)throw new Error(r.status+" "+(await r.text()).slice(0,160));
+    const d=await r.json();
+    try{const m=await db.collection("sk_meta").doc("cal").get();C.ignored=(m.exists&&m.data().ignored)||[]}catch(_){}
+    C.items=(d.items||[]).filter(e=>e.status!=="cancelled").map(calNorm);
+    // 取り込み済みの予定の日時がカレンダー側で変わっていたら合わせる
+    const imp=calImported(),changed=new Set();
+    C.items.forEach(it=>{const x=imp.get(it.gid);if(x&&(x[1].date!==it.date||x[1].time!==it.time)){x[1].date=it.date;x[1].time=it.time;changed.add(x[0])}});
+    for(const j of changed){addLog(j,"カレンダーの変更に合わせて日時を更新");await save(j)}
+    C.st="done";
+  }catch(e){C.st="idle";C.err="カレンダーを読み込めません："+e.message}
+  render()}
+function calBox(){
+  const connected=DEMO||!!calToken()||(()=>{try{return localStorage.getItem("sk-gcal-ok")==="1"}catch(_){return false}})();
+  let h=`<div class="box" style="padding:10px 12px;margin-bottom:6px"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+    <span class="small"><b style="font-weight:600">Googleカレンダー</b>${C.st==="done"?` <span class="muted">${pad(new Date(C.at).getHours())}:${pad(new Date(C.at).getMinutes())} 確認</span>`:""}</span>
+    <button class="btn small" data-cal="fetch" style="padding:4px 12px">${C.st==="loading"?"読み込み中…":connected?"新しい予定を確認":"連携する"}</button></div>`;
+  if(C.err)h+=`<div class="err" style="margin-top:6px">${esc(C.err)}</div>`;
+  if(C.st==="done"){const cs=calCandidates();
+    h+=cs.length?`<div class="small muted" style="margin:6px 0 0">就活っぽい予定が ${cs.length} 件あります</div>`+cs.map(calItem).join("")
+      :`<div class="small muted" style="margin-top:6px">取り込んでいない就活の予定はありません</div>`}
+  return h+`</div>`}
+function calItem(it){
+  const m=calMatch(it),pk=C.pick[it.gid]||(C.pick[it.gid]={co:m?m.id:"__new",name:calGuessName(it.title),kind:calGuessKind(it.title)});
+  const opts=S.jobs.slice().sort((a,b)=>a.name.localeCompare(b.name,"ja")).map(j=>`<option value="${j.id}" ${pk.co===j.id?"selected":""}>${esc(j.name)}</option>`).join("");
+  return`<div class="li" style="display:block"><div><span class="pill ${KIND_CLS[pk.kind]||""}">${esc(pk.kind)}</span> ${esc(it.title||"（タイトルなし）")}</div>
+  <div class="small muted">${fmtDay(it.date)}${it.time?" "+it.time:""}${it.where?" · "+esc(it.where):""}</div>
+  <div class="calsel"><select data-cal-kind="${esc(it.gid)}">${KINDS.map(k=>`<option ${k===pk.kind?"selected":""}>${k}</option>`).join("")}</select>
+  <select data-cal-co="${esc(it.gid)}"><option value="__new" ${pk.co==="__new"?"selected":""}>＋ 新しい会社</option>${opts}</select></div>
+  ${pk.co==="__new"?`<div class="calsel"><input data-cal-name="${esc(it.gid)}" value="${esc(pk.name)}" placeholder="会社名"></div>`:""}
+  <div class="row-actions" style="margin:8px 0 2px"><button class="btn primary small" data-cal-add="${esc(it.gid)}" style="padding:4px 14px">取り込む</button><button class="btn small" data-cal-ign="${esc(it.gid)}" style="padding:4px 14px">関係ない</button></div></div>`}
+async function calImport(gid){
+  const it=C.items.find(x=>x.gid===gid);if(!it)return;const pk=C.pick[gid];
+  let j=pk.co!=="__new"?getJob(pk.co):null;
+  if(!j){const name=(pk.name||"").trim();if(!name){toast("会社名を入れてください");return}
+    const src=it.title+" "+it.desc;
+    j={id:uid(),created:Date.now(),name,ind:"",job:"",place:"",via:/マイナビ|mynavi/i.test(src)?"マイナビ":/リクナビ/.test(src)?"リクナビ":"",rank:"",stage:"エントリー",maxStage:1,events:[],log:[],memo:""};
+    addLog(j,"カレンダーから追加")}
+  j.events=j.events||[];
+  j.events.push({id:uid(),gid,kind:pk.kind,date:it.date,time:it.time,title:it.title,where:it.where,done:false});
+  if(pk.kind==="説明会"&&stageIdx(j)<2&&!isEnded(j)){j.stage="説明会";j.maxStage=Math.max(j.maxStage||0,2);addLog(j,"説明会へ進んだ（カレンダーから）")}
+  delete C.pick[gid];await save(j);toast(`${j.name} に追加`);render()}
+async function calIgnore(gid){C.ignored.push(gid);C.ignored=C.ignored.slice(-500);
+  if(!DEMO)try{await db.collection("sk_meta").doc("cal").set({ignored:C.ignored})}catch(_){}
+  render()}
+document.addEventListener("click",ev=>{const t=ev.target.closest("[data-cal],[data-cal-add],[data-cal-ign]");if(!t)return;
+  if(t.dataset.cal==="fetch"){if(C.st!=="loading")calFetch();return}
+  if(t.dataset.calAdd)return calImport(t.dataset.calAdd);
+  if(t.dataset.calIgn)return calIgnore(t.dataset.calIgn)});
+document.addEventListener("change",ev=>{const t=ev.target;
+  if(t.dataset.calCo){C.pick[t.dataset.calCo].co=t.value;render()}
+  if(t.dataset.calKind){C.pick[t.dataset.calKind].kind=t.value;render()}});
+document.addEventListener("input",ev=>{const t=ev.target;if(t.dataset.calName)C.pick[t.dataset.calName].name=t.value});
+function demoCal(){const d=n=>ymd(new Date(Date.now()+n*864e5));
+  return[{gid:"g1",title:"【マイナビ】みなとベイホテル 会社説明会",date:d(5),time:"10:00",where:"オンライン",desc:""},
+    {gid:"g2",title:"【マイナビ2028】東京エアサービス株式会社 WEB説明会",date:d(7),time:"13:30",where:"Zoom",desc:""},
+    {gid:"g3",title:"歯医者",date:d(2),time:"18:00",where:"",desc:""},
+    {gid:"g4",title:"[リクナビ] 株式会社さくら不動産 一次面接",date:d(9),time:"15:00",where:"本社",desc:""}]}
+
 /* ---------- ログイン・起動 ---------- */
 function loginHTML(msg){return`<form class="login" id="login-form" autocomplete="on">
   <img src="icon-512.png" alt=""><h1 style="justify-content:center">就活ノート</h1>
@@ -366,6 +466,7 @@ function start(){
       err=>{$("#app").innerHTML=`<div class="empty">読み込めません：${esc(err.message)}</div>`});
   });
 }
+calFromHash();
 start();
 if("serviceWorker" in navigator&&!DEMO&&location.protocol==="https:")navigator.serviceWorker.register("sw.js");
 </script>

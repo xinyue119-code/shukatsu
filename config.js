@@ -9,3 +9,5 @@ window.FIREBASE_CONFIG = {
 };
 // 只有这个账号能打开（数据存在 sk_jobs 集合）
 window.OWNER_EMAIL = "yangxinyue119@gmail.com";
+// Googleカレンダー取り込み用の OAuth クライアントID（Google Cloud で作ったもの）。空なら連携ボタンは設定待ちの表示になる
+window.GOOGLE_CLIENT_ID = "";
